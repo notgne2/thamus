@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, SqlitePool};
 use tracing::{debug, instrument, trace};
@@ -238,4 +239,33 @@ pub async fn make_concise(pool: &SqlitePool, id: &str) -> Result<u64> {
     .context("Making conversation history concise")?;
 
     Ok(result.rows_affected())
+}
+
+#[instrument(level = "trace", skip_all, fields(id))]
+pub async fn get_latest_infusion_timestamp(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<Timestamp>> {
+    let timestamp_str: Option<String> = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+        r"
+        SELECT created_at FROM ({GET_HISTORY_SELECT})
+        WHERE json_type(json, '$.SystemEntry.Infusion') IS NOT NULL
+        ORDER BY created_at DESC, sorting DESC
+        LIMIT 1
+        "
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .context("finding the timestamp for the most recent infusion")?;
+
+    let timestamp = match timestamp_str {
+        Some(ts) => Some(
+            ts.parse::<Timestamp>()
+                .context("parsing stored created_at timestamp")?,
+        ),
+        None => None,
+    };
+
+    Ok(timestamp)
 }

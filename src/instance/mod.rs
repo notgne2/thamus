@@ -602,6 +602,7 @@ impl Instance {
                             &anyhow!("Dreaming away overflowed context: {dream_err}"),
                         )
                         .await?;
+                        return Err(dream_err).context("Dreaming away overflowed context");
                     }
 
                     info!("Forced dream over!");

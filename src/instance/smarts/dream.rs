@@ -205,10 +205,10 @@ async fn estimate_dream_overhead(config: &ConfigSnapshot) -> (u64, String) {
         .as_ref()
         .unwrap_or(&config.providers.llm.default_constraints);
 
-    // 16 turns or so, 2 times assuming we get a CONTINUE
-    n += u64::from(saving_constraints.max_gen) * (16 * 2);
-    // compaction, once for re-compaction, once for compaction, both reasoning and the compaction itself
-    n += u64::from(compaction_constraints.max_gen) * (2 * 2);
+    // idk maybe like this much for saving
+    n += u64::from(saving_constraints.max_gen) * 18;
+    // idk i guess like thinking + output for compaction and re-compaction, assuming re-compaction is smaller
+    n += u64::from(compaction_constraints.max_gen) * 3;
 
     (
         n,
@@ -316,6 +316,12 @@ async fn fit_history(
             .await
             .context("Counting tokens to midpoint")?;
 
+        trace!(
+            "Input tokens for {} messages is {t}, with overhead is {} (max of {max_ctx})",
+            to_mid.len(),
+            t + overhead
+        );
+
         if (t as u64 + overhead) <= max_ctx {
             lo = mid;
         } else {
@@ -385,6 +391,8 @@ pub async fn prep_if_should_dream(
         saving: true,
     };
 
+    trace!("Preparing dream context for measuring");
+
     let agent = agent::Agent::new(
         common.clone(),
         Arc::new(AtomicU8::new(0)),
@@ -439,13 +447,15 @@ pub async fn prep_if_should_dream(
     let fit = fit_history(
         config_snapshot,
         &common.http,
-        8,
+        10,
         token_overhead,
         &prompt.base,
         &prompt.history,
     )
     .await
     .context("Fitting history for dream")?;
+
+    trace!("Fitting history for dream is {fit}, copying fit to dream history");
 
     Box::pin(async {
         agent

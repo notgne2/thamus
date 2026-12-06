@@ -193,8 +193,9 @@ pub async fn copy(
         format!(
             r"
             INSERT INTO history (instance_id, json, created_at, sorting)
-            SELECT ?3, json, created_at, sorting FROM ({GET_HISTORY_SELECT} LIMIT ?2)
-            WHERE NOT {CONCISE_EXCLUDED_FILTER};
+            SELECT ?3, json, created_at, sorting FROM ({GET_HISTORY_SELECT})
+            WHERE NOT {CONCISE_EXCLUDED_FILTER}
+            LIMIT ?2;
             "
         )
     } else {

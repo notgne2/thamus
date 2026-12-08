@@ -6508,6 +6508,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "which 8.0.7",
  "zerocopy",
 ]
 
@@ -7308,7 +7309,7 @@ dependencies = [
  "home",
  "miniz_oxide 0.8.9",
  "paste",
- "which",
+ "which 6.0.3",
 ]
 
 [[package]]
@@ -7529,6 +7530,15 @@ dependencies = [
  "home",
  "rustix 0.38.44",
  "winsafe",
+]
+
+[[package]]
+name = "which"
+version = "8.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

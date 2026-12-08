@@ -4,7 +4,6 @@ use futures::stream::StreamExt;
 use indoc::indoc;
 use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
-use serde_inline_default::serde_inline_default;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -63,7 +62,6 @@ pub struct VoiceDefinition {
 }
 
 /// Configuration for the voice characteristics of the instance
-#[serde_inline_default]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConfig {
@@ -297,10 +295,7 @@ impl Instance {
 
         let mut tools: Vec<Box<dyn tooling::BotTool>> = vec![
             Box::new(tools_def::WorkLock(Arc::clone(&self.work_lock_budget))),
-            Box::new(tools_def::SetAvatar(
-                self.platform_instance.clone(),
-                instance_agent_config_source.clone(),
-            )),
+            Box::new(tools_def::SetAvatar(self.platform_instance.clone())),
             Box::new(tools_def::SetStatus(
                 self.platform_instance.clone(),
                 self.common.pool.clone(),
@@ -484,14 +479,10 @@ impl Instance {
                 Err(err) => {
                     let config_snapshot = snapshot_config(&self.common.config).await;
 
-                    if let agent::ResponseError::LlmCall(llm::CallError::OpenAI(
-                        llm::openai::CallError::Server(_status, ref body),
-                    )) = err
-                        && body
-                            .get("type")
-                            .and_then(|x| x.as_str())
-                            .is_some_and(|s| s == "exceed_context_size_error")
-                    {
+                    if matches!(
+                        err,
+                        agent::ResponseError::LlmCall(llm::CallError::ContextExceeded)
+                    ) {
                         return Err(RespondError::ContextExceeded);
                     }
 

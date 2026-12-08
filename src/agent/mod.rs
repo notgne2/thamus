@@ -219,8 +219,15 @@ impl Agent {
     async fn handle_llm_response_error(
         self: &Arc<Self>,
         sub_config: &AgentConfig,
-        error: &anyhow::Error,
+        error: &ResponseError,
     ) -> Result<()> {
+        if matches!(
+            error,
+            ResponseError::LlmCall(llm::CallError::ContextExceeded)
+        ) {
+            return Ok(());
+        }
+
         let error_msg = messages::MessageEntry::SystemEntry(messages::SystemEntry::Misc(
             formatx!(&sub_config.messages.error, error = error)
                 .context("formatting error template invalid")?,
@@ -350,7 +357,7 @@ impl Agent {
 
                             let sub_config = &ctx.get_config().await;
                             if let Err(err_err) = self
-                                .handle_llm_response_error(sub_config, &anyhow!("LLM stream error: {err}"))
+                                .handle_llm_response_error(sub_config, &err)
                                 .await
                                 .context("Handling error")
                             {

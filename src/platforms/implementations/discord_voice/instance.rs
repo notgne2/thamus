@@ -378,9 +378,21 @@ impl PlatformInstance for DiscordVoicePlatformInstance {
                     return Ok(());
                 }
             },
-            PartialUpdate::Dream(forced, _dream_state, _pct) => {
-                if forced {
+            PartialUpdate::Dream(forced, dream_state, pct) => {
+                if forced
+                    && (pct.is_multiple_of(10) || pct == 0 || pct == 1 || pct == 99 || pct == 100)
+                {
                     self.play_working(true).await?;
+
+                    self.speak_update_text(
+                        &config_snapshot,
+                        discord_voice_config,
+                        &self.http,
+                        audio_cpp_uri,
+                        false,
+                        &format!("forced {dream_state} dream, is {pct} percent complete!\n"),
+                    )
+                    .await?;
                 }
                 return Ok(());
             }

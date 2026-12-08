@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
+use indoc::{formatdoc, indoc};
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::fs;
@@ -115,38 +116,20 @@ impl GetName for PathBuf {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Hash, PartialEq, Eq)]
 #[serde(default)]
 pub struct SandboxConfig {
     pub root_dir: PathBuf,
-    pub nix_packages: Vec<String>,
     pub time_limit: u32,
+    pub nix_bin_path: Option<PathBuf>,
 }
 
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
             root_dir: PathBuf::from("./data/computer"),
-            nix_packages: [
-                "nixpkgs#bash",
-                "nixpkgs#coreutils",
-                "nixpkgs#nix-index",
-                "nixpkgs#comma",
-                "nixpkgs#curl",
-                "nixpkgs#wget",
-                "nixpkgs#cacert",
-                "nixpkgs#ffmpeg-full",
-                "nixpkgs#yt-dlp",
-                "nixpkgs#ghostscript",
-                "nixpkgs#which",
-                "nixpkgs#nodejs",
-                "nixpkgs#jq",
-                "nixpkgs#imagemagick",
-            ]
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect::<Vec<_>>(),
             time_limit: 120,
+            nix_bin_path: None,
         }
     }
 }
@@ -290,10 +273,16 @@ pub async fn safe_sandbox_file_reader(
     Ok(file.take(crate::MAX_SANDBOX_READ as u64))
 }
 
+pub enum SandboxFileCreation {
+    Allow(bool),
+    Ensure,
+    No(bool),
+}
+
 pub async fn safe_sandbox_file_writer(
     in_root: PathBuf,
     mut path: SandboxPath,
-    reset: bool,
+    creation: SandboxFileCreation,
 ) -> Result<fs::File> {
     path = path.absolutify();
 
@@ -314,11 +303,14 @@ pub async fn safe_sandbox_file_writer(
             )
         })?;
         let mut file = std::fs::File::from(fd);
-        if reset {
+        if matches!(
+            creation,
+            SandboxFileCreation::Allow(true) | SandboxFileCreation::No(true)
+        ) {
             file.set_len(0).context("Truncating sandbox file")?;
             file.seek(SeekFrom::Start(0))
                 .context("Seeking to start of truncated sandbox file")?;
-        } else {
+        } else if !matches!(creation, SandboxFileCreation::Ensure) {
             file.seek(SeekFrom::End(0))
                 .context("Seeking to end of non-truncated sandbox file")?;
         }
@@ -332,57 +324,108 @@ pub async fn safe_sandbox_file_writer(
     Ok(file)
 }
 
+async fn apply_default_flake(config: &SandboxConfig) -> Result<()> {
+    let mut default_flake_writer = safe_sandbox_file_writer(
+        config.root_dir.clone(),
+        SandboxPath::from("flake.nix"),
+        SandboxFileCreation::Ensure,
+    )
+    .await?;
+
+    default_flake_writer.write_all(indoc! {br#"
+        # Hey, machine!
+        # This file controls YOUR Nix environment.
+        #
+        # Changes made here will be reflected in YOUR shell.
+        {
+            inputs = {
+                nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+            };
+
+            outputs = { self, nixpkgs, ... }: {
+                devShells = nixpkgs.lib.genAttrs (nixpkgs.lib.attrNames nixpkgs.legacyPackages) (system: let
+                    pkgs = import nixpkgs {
+                        system = system;
+                        config = {
+                            allowUnfree = true;
+                            allowInsecure = true;
+                        };
+                    };
+                in {
+                    default = pkgs.mkShell {
+                        buildInputs = with pkgs; [
+                            nix
+                            bash
+                            coreutils
+                            nix-index
+                            comma
+                            curl
+                            wget
+                            ffmpeg-full
+                            yt-dlp
+                            ghostscript
+                            which
+                            nodejs
+                            jq
+                            imagemagick
+                            gnused
+                            gnugrep
+                        ];
+                    };
+                });
+            };
+        }
+    "#}).await?;
+
+    Ok(())
+}
+
+fn magic_nix_start_script(nix_bin_path_str: &str, command: &str) -> String {
+    formatdoc! { r#"
+        eval "$({nix_bin_path_str} --extra-experimental-features 'nix-command flakes' print-dev-env /home)"
+
+        mkdir -p ~/.config/nix
+        if [ ! -f ~/.config/nix/nix.conf ]; then
+            printf '%s\n' 'experimental-features = nix-command flakes' > ~/.config/nix/nix.conf.tmp
+            mv ~/.config/nix/nix.conf.tmp ~/.config/nix/nix.conf
+        fi
+
+        if [ ! -s "$HOME/.cache/nix-index/files" ]; then
+            mkdir -p ~/.cache/nix-index
+            _nix_idx_file="index-$(uname -m | sed 's/^arm64$/aarch64/')-$(uname | tr A-Z a-z)"
+            wget -O ~/.cache/nix-index/"$_nix_idx_file" "https://github.com/nix-community/nix-index-database/releases/latest/download/$_nix_idx_file"
+            ln -sf "$_nix_idx_file" ~/.cache/nix-index/files
+        fi
+
+        mkdir -p ~/.local/bin
+        if [ ! -f ~/.local/bin/comma-picker ]; then
+            printf '#!/bin/sh\nhead -1\n' > ~/.local/bin/comma-picker
+            chmod +x ~/.local/bin/comma-picker
+        fi
+        export COMMA_PICKER=~/.local/bin/comma-picker
+
+        command_not_found_handle() {{
+            # `,` is a command which pulls binaries on the fly from Nix,
+            # we want to mute its stderr though
+            COMMAND_PATH=$(, -x "$1" 2>/dev/null)
+            shift
+            $COMMAND_PATH "$@"
+        }}
+
+        {command}
+    "# }
+}
+
 pub async fn sandboxify_command(
     config: &SandboxConfig,
     command: &str,
     env: &HashMap<String, String>,
 ) -> Result<Command> {
+    apply_default_flake(config).await?;
+
     let home_dir = [config.root_dir.as_path(), Path::new("home")]
         .iter()
         .collect::<PathBuf>();
-
-    let nix_path = {
-        let mut nix_cmd = tokio::process::Command::new("nix");
-        nix_cmd.env("NIXPKGS_ALLOW_INSECURE", "1");
-        nix_cmd.env("NIXPKGS_ALLOW_UNFREE", "1");
-        nix_cmd
-            .arg("--extra-experimental-features")
-            .arg("nix-command flakes");
-        nix_cmd.arg("shell");
-        nix_cmd.arg("--impure");
-        for pkg in &config.nix_packages {
-            nix_cmd.arg(pkg);
-        }
-        nix_cmd.arg("-c").arg("bash").arg("-c").arg("echo $PATH");
-        let nix_path_output = nix_cmd.output().await.context("resolving nix shell PATH")?;
-
-        if nix_path_output.stdout.is_empty() {
-            bail!(
-                "nix shell returned empty PATH, stderr: {}",
-                String::from_utf8_lossy(&nix_path_output.stderr)
-            );
-        }
-
-        String::from_utf8_lossy(&nix_path_output.stdout)
-            .trim()
-            .to_string()
-    };
-
-    let ssl_cert_file = {
-        let cacert_output = tokio::process::Command::new("nix")
-            .arg("--extra-experimental-features")
-            .arg("nix-command flakes")
-            .arg("eval")
-            .arg("--raw")
-            .arg("nixpkgs#cacert.outPath")
-            .output()
-            .await
-            .context("resolving cacert path")?;
-        format!(
-            "{}/etc/ssl/certs/ca-bundle.crt",
-            String::from_utf8_lossy(&cacert_output.stdout).trim()
-        )
-    };
 
     let mut cmd = tokio::process::Command::new("bwrap");
 
@@ -392,7 +435,7 @@ pub async fn sandboxify_command(
     cmd.arg("--dev").arg("/dev");
     cmd.arg("--proc").arg("/proc");
     cmd.arg("--tmpfs").arg("/tmp");
-    // cmd.arg("--tmpfs").arg("/run");
+    cmd.arg("--tmpfs").arg("/run");
 
     cmd.arg("--ro-bind").arg("/nix").arg("/nix");
 
@@ -424,16 +467,67 @@ pub async fn sandboxify_command(
             .arg("/etc/resolv.conf");
     }
 
+    if tokio::fs::metadata(std::path::Path::new("/etc/ssl/certs/ca-certificates.crt"))
+        .await
+        .is_ok()
+    {
+        cmd.arg("--ro-bind")
+            .arg("/etc/ssl/certs/ca-certificates.crt")
+            .arg("/etc/ssl/certs/ca-certificates.crt");
+    }
+
+    if tokio::fs::metadata(std::path::Path::new("/etc/ssl/certs/ca-bundle.crt"))
+        .await
+        .is_ok()
+    {
+        cmd.arg("--ro-bind")
+            .arg("/etc/ssl/certs/ca-bundle.crt")
+            .arg("/etc/ssl/certs/ca-bundle.crt");
+    }
+
     cmd.arg("--bind").arg(&home_dir).arg("/home");
 
     cmd.arg("--clearenv");
     cmd.arg("--setenv").arg("HOME").arg("/home");
     cmd.arg("--setenv").arg("USER").arg("user");
-    cmd.arg("--setenv").arg("PATH").arg(&nix_path);
-    cmd.arg("--setenv").arg("SSL_CERT_FILE").arg(&ssl_cert_file);
-    cmd.arg("--setenv")
-        .arg("NIX_SSL_CERT_FILE")
-        .arg(&ssl_cert_file);
+
+    let bash_bin_path = which::which("bash").context("Can't find Bash")?;
+
+    let real_bash_bin_path = fs::canonicalize(&bash_bin_path)
+        .await
+        .context("Can't canonicalize Bash binary path")?;
+
+    cmd.arg("--ro-bind")
+        .arg(&real_bash_bin_path)
+        .arg(&real_bash_bin_path);
+
+    let bash_bin_path_str = real_bash_bin_path
+        .to_str()
+        .context("Can't convert Bash path to string for PATH")?
+        .to_owned();
+
+    let m_nix_bin_path_str = if let Some(nix_bin_path) = config
+        .nix_bin_path
+        .clone()
+        .or_else(|| which::which("nix").ok())
+    {
+        let real_nix_bin_path = fs::canonicalize(&nix_bin_path)
+            .await
+            .context("Can't canonicalize Nix binary path")?;
+
+        cmd.arg("--ro-bind")
+            .arg(&real_nix_bin_path)
+            .arg(&real_nix_bin_path);
+
+        Some(
+            real_nix_bin_path
+                .to_str()
+                .context("Can't convert Nix path to string for PATH")?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
 
     for (key, value) in env {
         cmd.arg("--setenv").arg(key).arg(value);
@@ -442,37 +536,13 @@ pub async fn sandboxify_command(
     cmd.arg("--chdir").arg("/home");
     cmd.arg("--hostname").arg("sandbox");
 
-    let internal_script = format!(
-        r#"mkdir -p ~/.config/nix
-if [ ! -f ~/.config/nix/nix.conf ]; then
-printf '%s\n' 'experimental-features = nix-command flakes' > ~/.config/nix/nix.conf.tmp
-mv ~/.config/nix/nix.conf.tmp ~/.config/nix/nix.conf
-fi
-if [ ! -s "$HOME/.cache/nix-index/files" ]; then
-mkdir -p ~/.cache/nix-index
-_nix_idx_file="index-$(uname -m | sed 's/^arm64$/aarch64/')-$(uname | tr A-Z a-z)"
-wget -O ~/.cache/nix-index/"$_nix_idx_file" "https://github.com/nix-community/nix-index-database/releases/latest/download/$_nix_idx_file"
-ln -sf "$_nix_idx_file" ~/.cache/nix-index/files
-fi
-mkdir -p ~/.local/bin
-if [ ! -f ~/.local/bin/comma-picker ]; then
-printf '#!/bin/sh\nhead -1\n' > ~/.local/bin/comma-picker
-chmod +x ~/.local/bin/comma-picker
-fi
-export COMMA_PICKER=~/.local/bin/comma-picker
-command_not_found_handle() {{
-    # `,` is a command which pulls binaries on the fly from Nix,
-    # we want to mute its stderr though
-    COMMAND_PATH=$(, -x "$1" 2>/dev/null)
-    shift
-    $COMMAND_PATH "$@"
-}}
-cd ~
-{command}
-"#
-    );
+    let internal_script = m_nix_bin_path_str.map_or_else(|| formatdoc! { r#"
+        echo "WARNING: Nix is not available to you, as it is missing from the host machine. Your operator will need to install Nix, or your computer will be pretty darn empty"
 
-    cmd.arg("bash").arg("-c").arg(&internal_script);
+        {command}
+    "# }, |nix_bin_path_str| magic_nix_start_script(&nix_bin_path_str, command));
+
+    cmd.arg(bash_bin_path_str).arg("-c").arg(&internal_script);
 
     Ok(cmd)
 }
@@ -507,8 +577,12 @@ pub async fn run_in_sandbox(
 ) -> Result<(i32, TruncatedReadRes)> {
     let mut cmd = sandboxify_command(config, command, &HashMap::new()).await?;
 
-    let out_file =
-        safe_sandbox_file_writer(config.root_dir.clone(), out_path.clone(), true).await?;
+    let out_file = safe_sandbox_file_writer(
+        config.root_dir.clone(),
+        out_path.clone(),
+        SandboxFileCreation::Allow(true),
+    )
+    .await?;
 
     let std_file: std::fs::File = out_file.into_std().await;
     let fd_out: OwnedFd = std_file.into();
@@ -557,7 +631,7 @@ pub async fn make_sandbox_from_attachment(
     let sandbox_writer = safe_sandbox_file_writer(
         sandbox_config.root_dir.clone(),
         sandbox_save_path.clone(),
-        true,
+        SandboxFileCreation::Allow(true),
     )
     .await
     .context("Opening sandbox file writer to copy attachment to")?;

@@ -608,7 +608,6 @@ pub fn run_dream(
 
     try_stream! {
         while let Some(current_dream_state) = selected_dream_state {
-            yield (current_dream_state, 0);
 
             let (constraints, def_constraints, dream_state_msg) =
                 for_dream_state(config_snapshot, &mut dream_context, current_dream_state);
@@ -629,7 +628,7 @@ pub fn run_dream(
             while let Some(r) = s.next().await {
                 match r.context("Receiving response chunk for dream")? {
                     crate::instance::agent::AgentOutput::FinalMessage { message, .. } => {
-                        selected_dream_state = handle_dream_response(
+                        let new_dream_state = handle_dream_response(
                             &common,
                             config_snapshot,
                             insert_compaction_after,
@@ -638,6 +637,12 @@ pub fn run_dream(
                             message,
                         )
                         .await?;
+
+                        if new_dream_state != selected_dream_state {
+                            yield (current_dream_state, 0);
+                        }
+
+                        selected_dream_state = new_dream_state;
                     }
                     crate::instance::agent::AgentOutput::PartialEntry {
                         usage: Some(usage), ..

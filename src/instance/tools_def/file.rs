@@ -13,6 +13,7 @@ use crate::agent::AgentConfig;
 use crate::config::ConfigSnapshot;
 use crate::utils::TruncatedReadOutput;
 use crate::utils::sandbox::GetName as _;
+use crate::utils::sandbox::SandboxFileCreation;
 use crate::utils::sandbox::SandboxPath;
 use crate::utils::sandbox::make_attachment_from_sandbox;
 use crate::utils::sandbox::safe_sandbox_file_reader;
@@ -162,7 +163,7 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for WriteFile<C
         let mut file_writer = safe_sandbox_file_writer(
             sub_config.sandbox.root_dir.clone(),
             SandboxPath::from(args.path),
-            !append,
+            SandboxFileCreation::Allow(!append),
         )
         .await
         .context("opening sandbox file for writing")?;
@@ -383,10 +384,13 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for EditFile<C>
         apply_edit_sequence(&mut text, &args.edits).context("Applying edit sequence")?;
 
         {
-            let mut file_writer =
-                safe_sandbox_file_writer(sub_config.sandbox.root_dir.clone(), sandbox_path, true)
-                    .await
-                    .context("Opening sandbox file for writing edits")?;
+            let mut file_writer = safe_sandbox_file_writer(
+                sub_config.sandbox.root_dir.clone(),
+                sandbox_path,
+                SandboxFileCreation::No(true),
+            )
+            .await
+            .context("Opening sandbox file for writing edits")?;
             file_writer
                 .write_all(text.as_bytes())
                 .await

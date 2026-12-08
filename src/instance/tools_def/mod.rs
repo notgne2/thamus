@@ -31,13 +31,10 @@ pub struct SetAvatarArgs {
 }
 
 /// Tool that sets the bot's profile picture from a generated image.
-pub struct SetAvatar<C: agent::AgentConfigSource + Send + Sync>(
-    pub Arc<dyn PlatformInstance>,
-    pub C,
-);
+pub struct SetAvatar(pub Arc<dyn PlatformInstance>);
 
 #[async_trait]
-impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for SetAvatar<C> {
+impl tooling::BotTool for SetAvatar {
     fn name(&self) -> &'static str {
         "set_avatar"
     }

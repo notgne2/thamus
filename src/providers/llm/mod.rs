@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use serde_inline_default::serde_inline_default;
 use serde_json::{Value, json};
 use std::fmt::Write;
 use thiserror::Error;
@@ -25,12 +26,16 @@ mod tests;
 use openai::StreamMessage;
 
 /// Constraints for LLM generation
+#[serde_inline_default]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmConstraints {
     /// How many tokens are allowed to be generated in a single request
     pub max_gen: u32,
     /// How many thinking tokens are allowed to be generated before being cut off
     pub max_think: u32,
+    /// How much reasoning effort to use
+    #[serde_inline_default("low".to_string())]
+    pub reasoning_effort: String,
 }
 
 fn default_supported_file_extensions() -> Vec<String> {
@@ -129,10 +134,30 @@ pub async fn input_tokens(
 pub enum CallError {
     #[error("OpenAI error: {0}")]
     OpenAI(openai::CallError),
+    #[error("Context exceeded")]
+    ContextExceeded,
     #[error("To-OpenAI error: {0}")]
     ToOpenAI(anyhow::Error),
     #[error("Validation error: {0}")]
     Validate(anyhow::Error),
+}
+
+fn is_openai_call_error_context_exceeded(error: &openai::CallError) -> bool {
+    matches!(
+        error,
+        openai::CallError::Server(_, body)
+            if body
+                .get("type")
+                .and_then(|x| x.as_str())
+                .is_some_and(|s| s == "exceed_context_size_error")
+    )
+}
+
+fn openai_call_error_to_call_error(error: openai::CallError) -> CallError {
+    if is_openai_call_error_context_exceeded(&error) {
+        return CallError::ContextExceeded;
+    }
+    CallError::OpenAI(error)
 }
 
 #[instrument(level = "trace", skip_all, fields(history.len = %history.len()))]
@@ -165,7 +190,7 @@ pub async fn stream_llm_messages(
     let mut wire = Box::pin(
         openai::stream(client, &llm_config.base_url, &llm_config.api_key, body)
             .await
-            .map_err(CallError::OpenAI)?,
+            .map_err(openai_call_error_to_call_error)?,
     );
 
     let translated = async_stream::try_stream! {
@@ -218,7 +243,7 @@ async fn request_body(
     let mut kwargs = json!({
         "enable_thinking": thinking,
         "reasoning_control": thinking,
-        "reasoning_effort": "low",
+        "reasoning_effort": constraints.reasoning_effort,
         "thinking_budget_tokens": constraints.max_think,
         "reasoning_format": "auto",
     });
@@ -236,7 +261,7 @@ async fn request_body(
     body.insert(
         "reasoning".to_string(),
         json!({
-            "effort": "low",
+            "effort": constraints.reasoning_effort,
         }),
     );
     body.insert("max_output_tokens".to_string(), json!(constraints.max_gen));

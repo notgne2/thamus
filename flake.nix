@@ -58,7 +58,7 @@
           packages = with pkgs; [
             nixd
             sqlite
-          ];
+          ] ++ runtimeDeps;
         };
 
         checks = {

@@ -58,7 +58,7 @@ pub async fn run_history(cmd: HistoryCmd, server: &ServerConfig) -> Result<()> {
 pub enum MemoryCmd {
     #[bpaf(command("list"))]
     List {
-        #[bpaf(long("hidden"), short('h'), fallback(false))]
+        #[bpaf(long("hidden"), short('H'), fallback(false))]
         include_hidden: bool,
     },
 
@@ -76,7 +76,7 @@ pub enum MemoryCmd {
     Search {
         #[bpaf(positional("QUERY"))]
         query: String,
-        #[bpaf(long("hidden"), short('h'), fallback(false))]
+        #[bpaf(long("hidden"), short('H'), fallback(false))]
         include_hidden: bool,
     },
 

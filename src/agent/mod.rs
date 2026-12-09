@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use async_stream::{stream, try_stream};
 use formatx::formatx;
 use futures::Stream;

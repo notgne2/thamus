@@ -2,6 +2,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::bail;
 use async_trait::async_trait;
+use indoc::formatdoc;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::VecDeque;
@@ -80,24 +81,27 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for ReadTextFil
 
         let path = SandboxPath::from(args.path);
 
-        let out_res = truncated_read(&sub_config.sandbox, head_lines, tail_lines, path).await?;
+        let (read_output, _file_size) =
+            truncated_read(&sub_config.sandbox, head_lines, tail_lines, path).await?;
 
-        let out = match out_res.output {
-            TruncatedReadOutput::Full(s) => {
-                format!(
-                    "[Complete contents ({} lines total, less than head+tail)]\n\n{}",
-                    s.lines().count(),
-                    s,
-                )
+        let out = match read_output {
+            TruncatedReadOutput::Full(s, last_line_n) => {
+                formatdoc! {"
+                    [Complete contents ({lines} lines total, less than head+tail)]
+                    {s}
+                ", lines=last_line_n + 1}
             }
-            TruncatedReadOutput::Truncated(head, tail) => {
-                format!(
-                    "[Head/first {} lines of file]\n\n{}\n\n[Tail/last {} lines of file]\n\n{}",
-                    head.lines().count(),
-                    head,
-                    tail.lines().count(),
-                    tail
-                )
+            TruncatedReadOutput::Truncated(
+                (head, head_last_line_n),
+                (tail, tail_first_line_n, tail_last_line_n),
+            ) => {
+                formatdoc! {"
+                    [File head - lines 0 to {head_last_line_n}]
+                    {head}
+
+                    [File tail - lines {tail_first_line_n} to {tail_last_line_n}]
+                    {tail}
+                "}
             }
         };
 

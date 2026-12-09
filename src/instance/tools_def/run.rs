@@ -2,6 +2,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::bail;
 use async_trait::async_trait;
+use indoc::formatdoc;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
@@ -34,7 +35,7 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for RunCommand<
     }
 
     fn description(&self, _config_snapshot: &ConfigSnapshot, _sub_config: &AgentConfig) -> String {
-        "Executes a shell command on your computer. Share files by embedding them in your response like ![file](path/to/file.ext) relative to your home (/home), or absolute like ![file](/home/my-file.zip). You do NOT need to use this computer when using regular tools, it is separate. ALWAYS PREFER NATIVE TOOLS over running commands. stderr and stdout are both handled together for you. Keep character limits low when possible. NEVER EVER EVER USE THIS TOOL TO RUN A COMMAND IF THERE IS A NATIVE TOOL TO ACCOMPLISH THE SAME THING".to_string()
+        "Executes a shell command on your computer. Share files by embedding them in your response like ![file](path/to/file.ext) relative to your home (/home), or absolute like ![file](/home/my-file.zip). You do NOT need to use this computer when using regular tools, it is separate. stderr and stdout are both handled together for you. Keep line limits low when possible. NEVER EVER EVER USE THIS TOOL TO RUN A COMMAND IF THERE IS A NATIVE TOOL TO ACCOMPLISH THE SAME THING".to_string()
     }
 
     async fn parameters(
@@ -47,15 +48,15 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for RunCommand<
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "A full command to run in Bash. Commands are auto-fetched from Nix when used. DO NOT check if they are installed. DO NOT attempt to install things. You MUST just use them, and they will be fetched on the fly. ONLY EVER RUN REAL COMMANDS, NEVER USELESS COMMANDS LIKE ECHOING THINGS TO YOURSELF."
+                    "description": "A full command to run in Bash. Commands are auto-fetched from Nix when used (DO NOT CHECK IF INSTALLED, DO NOT RUN INSTALLATION COMMANDS). If altering your PATH is required (i.e. if the automatically chosen package for a command is wrong), you can add it to your env in /home/flake.nix. ONLY EVER RUN REAL COMMANDS, NEVER USELESS COMMANDS LIKE ECHOING THINGS TO YOURSELF."
                 },
                 "head_lines": {
                     "type": "integer",
-                    "description": "Maximum number of lines to return from the head/start of the output (default 35)"
+                    "description": "Maximum number of lines to return from the head/start of the output (default 35, max 150)"
                 },
                 "tail_lines": {
                     "type": "integer",
-                    "description": "Maximum number of lines to return from the tail/end of the output (default 35)"
+                    "description": "Maximum number of lines to return from the tail/end of the output (default 35, max 150)"
                 },
                 "time_limit": {
                     "type": "integer",
@@ -84,8 +85,8 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for RunCommand<
             sandbox_config.time_limit = time_limit;
         }
 
-        let head_lines = args.head_lines.unwrap_or(35).clamp(1, 100);
-        let tail_lines = args.tail_lines.unwrap_or(35).clamp(1, 100);
+        let head_lines = args.head_lines.unwrap_or(35).clamp(1, 150);
+        let tail_lines = args.tail_lines.unwrap_or(35).clamp(1, 150);
 
         let id = nanoid::nanoid!(8, &nanoid::alphabet::SAFE);
         let sandbox_out_path = SandboxPath::new(
@@ -101,7 +102,9 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for RunCommand<
         .await
         .context("Ensuring sandbox command output dir exists")?;
 
-        let (exit_code, out_res) = run_in_sandbox(
+        let start = std::time::Instant::now();
+
+        let (exit_code, (run_output, run_output_size)) = run_in_sandbox(
             &sandbox_config,
             head_lines,
             tail_lines,
@@ -111,24 +114,26 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for RunCommand<
         .await
         .context("running command")?;
 
-        let out = match out_res.output {
-            TruncatedReadOutput::Full(s) => {
-                format!(
-                    "[Complete output ({} lines total, less than head+tail)]\n\n{}",
-                    s.lines().count(),
-                    s,
-                )
+        let time_taken = start.elapsed();
+
+        let out = match run_output {
+            TruncatedReadOutput::Full(s, last_line_n) => {
+                formatdoc! {"
+                    [Complete output in {secs_taken}s ({lines} lines total, less than head+tail)]
+                    {s}
+                ", secs_taken=time_taken.as_secs(), lines=last_line_n + 1}
             }
-            TruncatedReadOutput::Truncated(head, tail) => {
-                format!(
-                    "[Exit code {exit_code} - output ({} bytes) saved to file: ./{}]\n[Head/first {} lines of output]\n\n{}\n\n[Tail/last {} lines of output]\n\n{}",
-                    out_res.file_size,
-                    sandbox_out_path.display(),
-                    head.lines().count(),
-                    head,
-                    tail.lines().count(),
-                    tail
-                )
+            TruncatedReadOutput::Truncated(
+                (head, head_last_line_n),
+                (tail, tail_first_line_n, tail_last_line_n),
+            ) => {
+                formatdoc! {"
+                    [Exit code {exit_code} in {secs_taken}s - output ({run_output_size} bytes) saved to file: ./{file}]
+                    [Output head - lines 0 to {head_last_line_n}]
+                    {head}
+                    [Output tail - lines {tail_first_line_n} to {tail_last_line_n}]
+                    {tail}
+                ", secs_taken=time_taken.as_secs(), file=sandbox_out_path.display()}
             }
         };
 

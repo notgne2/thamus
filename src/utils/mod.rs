@@ -75,14 +75,8 @@ pub fn standard_tool_status_message(tool_call: &messages::ToolCall) -> Cow<'stat
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum TruncatedReadOutput {
-    Full(String),
-    Truncated(String, String),
-}
-
-#[derive(Serialize, Deserialize, Debug)]
-pub struct TruncatedReadRes {
-    pub output: TruncatedReadOutput,
-    pub file_size: u64,
+    Full(String, usize),
+    Truncated((String, usize), (String, usize, usize)),
 }
 
 #[instrument(
@@ -95,20 +89,19 @@ pub async fn truncated_read(
     file_size: u64,
     wanted_head_lines: usize,
     wanted_tail_lines: usize,
-) -> Result<TruncatedReadRes> {
-    let head_lines = tail::head_lines(&mut file, crate::MAX_SANDBOX_READ as u64, wanted_head_lines)
-        .await
-        .context("Reading head lines")?;
+) -> Result<TruncatedReadOutput> {
+    let (head_lines, head_last_line_n) =
+        tail::head_lines(&mut file, crate::MAX_SANDBOX_READ as u64, wanted_head_lines)
+            .await
+            .context("Reading head lines")?;
     let head_lines_str = String::from_utf8_lossy(&head_lines);
 
-    if (head_lines.len() as u64) >= file_size {
-        return Ok(TruncatedReadRes {
-            output: TruncatedReadOutput::Full(head_lines_str.into_owned()),
-            file_size,
-        });
+    if head_lines.len() as u64 == file_size {
+        let s = String::from_utf8_lossy(&head_lines).into_owned();
+        return Ok(TruncatedReadOutput::Full(s, head_last_line_n));
     }
 
-    let tail_lines = tail::tail_lines(
+    let (tail_lines, tail_first_line_n, tail_last_line_n) = tail::tail_lines(
         &mut file,
         file_size,
         crate::MAX_SANDBOX_READ as u64,
@@ -118,11 +111,27 @@ pub async fn truncated_read(
     .context("Reading tail lines")?;
     let tail_lines_str = String::from_utf8_lossy(&tail_lines);
 
-    Ok(TruncatedReadRes {
-        output: TruncatedReadOutput::Truncated(
-            head_lines_str.into_owned(),
+    let h = head_lines.len();
+    let t = tail_lines.len();
+    if h as u64 + t as u64 >= file_size {
+        let skip = h + t - file_size as usize; // bytes duplicated at the seam
+        let mut bytes = head_lines; // reuses the allocation
+        bytes.extend_from_slice(&tail_lines[skip..]);
+
+        debug_assert_eq!(bytes.len() as u64, file_size);
+
+        return Ok(TruncatedReadOutput::Full(
+            String::from_utf8_lossy(&bytes).into_owned(),
+            tail_last_line_n,
+        ));
+    }
+
+    Ok(TruncatedReadOutput::Truncated(
+        (head_lines_str.into_owned(), head_last_line_n),
+        (
             tail_lines_str.into_owned(),
+            tail_first_line_n,
+            tail_last_line_n,
         ),
-        file_size,
-    })
+    ))
 }

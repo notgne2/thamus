@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio::task;
 use tracing::instrument;
 
-use crate::utils::TruncatedReadRes;
+use crate::utils::TruncatedReadOutput;
 
 pub trait GetName {
     fn extension(&self) -> Option<&OsStr>;
@@ -423,17 +423,15 @@ pub async fn sandboxify_command(
 ) -> Result<Command> {
     apply_default_flake(config).await?;
 
-    let home_dir = [config.root_dir.as_path(), Path::new("home")]
-        .iter()
-        .collect::<PathBuf>();
-
     let mut cmd = tokio::process::Command::new("bwrap");
-
     cmd.arg("--unshare-pid");
     cmd.arg("--unshare-uts");
     cmd.arg("--die-with-parent");
+    cmd.arg("--clearenv");
+
     cmd.arg("--dev").arg("/dev");
     cmd.arg("--proc").arg("/proc");
+
     cmd.arg("--tmpfs").arg("/tmp");
     cmd.arg("--tmpfs").arg("/run");
 
@@ -442,32 +440,23 @@ pub async fn sandboxify_command(
     cmd.arg("--ro-bind").arg("/bin").arg("/bin");
     cmd.arg("--ro-bind").arg("/usr").arg("/usr");
 
-    if tokio::fs::metadata(std::path::Path::new("/nix/var/nix/daemon-socket"))
-        .await
-        .is_ok()
-    {
+    if fs::metadata("/nix/var/nix/daemon-socket").await.is_ok() {
         cmd.arg("--bind")
             .arg("/nix/var/nix/daemon-socket")
             .arg("/nix/var/nix/daemon-socket");
     }
 
-    if tokio::fs::metadata(std::path::Path::new("/etc/nix"))
-        .await
-        .is_ok()
-    {
+    if fs::metadata("/etc/nix").await.is_ok() {
         cmd.arg("--ro-bind").arg("/etc/nix").arg("/etc/nix");
     }
 
-    if tokio::fs::metadata(std::path::Path::new("/etc/resolv.conf"))
-        .await
-        .is_ok()
-    {
+    if fs::metadata("/etc/resolv.conf").await.is_ok() {
         cmd.arg("--ro-bind")
             .arg("/etc/resolv.conf")
             .arg("/etc/resolv.conf");
     }
 
-    if tokio::fs::metadata(std::path::Path::new("/etc/ssl/certs/ca-certificates.crt"))
+    if fs::metadata("/etc/ssl/certs/ca-certificates.crt")
         .await
         .is_ok()
     {
@@ -476,18 +465,16 @@ pub async fn sandboxify_command(
             .arg("/etc/ssl/certs/ca-certificates.crt");
     }
 
-    if tokio::fs::metadata(std::path::Path::new("/etc/ssl/certs/ca-bundle.crt"))
-        .await
-        .is_ok()
-    {
+    if fs::metadata("/etc/ssl/certs/ca-bundle.crt").await.is_ok() {
         cmd.arg("--ro-bind")
             .arg("/etc/ssl/certs/ca-bundle.crt")
             .arg("/etc/ssl/certs/ca-bundle.crt");
     }
 
-    cmd.arg("--bind").arg(&home_dir).arg("/home");
+    cmd.arg("--bind")
+        .arg(config.root_dir.join("home"))
+        .arg("/home");
 
-    cmd.arg("--clearenv");
     cmd.arg("--setenv").arg("HOME").arg("/home");
     cmd.arg("--setenv").arg("USER").arg("user");
 
@@ -552,7 +539,7 @@ pub async fn truncated_read(
     head_lines: usize,
     tail_lines: usize,
     path: SandboxPath,
-) -> Result<TruncatedReadRes> {
+) -> Result<(TruncatedReadOutput, u64)> {
     let mut file = safe_sandbox_file_reader_uncapped(config.root_dir.clone(), path.clone()).await?;
     let file_size = file
         .metadata()
@@ -560,9 +547,11 @@ pub async fn truncated_read(
         .context("Reading file metadata")?
         .len();
 
-    crate::utils::truncated_read(&mut file, file_size, head_lines, tail_lines)
+    let output = crate::utils::truncated_read(&mut file, file_size, head_lines, tail_lines)
         .await
-        .context("Reading output file")
+        .context("Reading output file")?;
+
+    Ok((output, file_size))
 }
 
 pub async fn run_in_sandbox(
@@ -574,7 +563,7 @@ pub async fn run_in_sandbox(
     out_path: SandboxPath,
 
     command: &str,
-) -> Result<(i32, TruncatedReadRes)> {
+) -> Result<(i32, (TruncatedReadOutput, u64))> {
     let mut cmd = sandboxify_command(config, command, &HashMap::new()).await?;
 
     let out_file = safe_sandbox_file_writer(
@@ -600,14 +589,14 @@ pub async fn run_in_sandbox(
         cmd.status(),
     )
     .await
-    .context("Timeout running command in sandbox")?
-    .context("running bwrap/command")?;
+    .context("Execution timed out")?
+    .context("Running command")?;
 
-    let read_output = truncated_read(config, head_lines, tail_lines, out_path).await?;
+    let read_r = truncated_read(config, head_lines, tail_lines, out_path).await?;
 
     let exit_code = status.code().unwrap_or(-1);
 
-    Ok((exit_code, read_output))
+    Ok((exit_code, read_r))
 }
 
 #[instrument(level = "debug", skip_all, fields(attachment_path = %attachment_path.display()))]

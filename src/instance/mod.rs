@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 use tokio::sync::{Semaphore, TryAcquireError};
 use tracing::{debug, error, info, instrument, trace, warn};
 
@@ -160,7 +159,6 @@ pub struct Instance {
     platform_instance: Arc<dyn PlatformInstance>,
     common: CommonResources,
     dream_lock: Arc<Semaphore>,
-    work_lock_budget: Arc<AtomicU8>,
     props: InstanceProps,
 
     agent: Arc<agent::Agent>,
@@ -256,13 +254,7 @@ impl Instance {
         common: CommonResources,
         props: InstanceProps,
     ) -> Result<!> {
-        let work_lock_budget = Arc::new(AtomicU8::new(0));
-
-        let agent = agent::Agent::new(
-            common.clone(),
-            work_lock_budget.clone(),
-            platform_instance.instance_id(),
-        );
+        let agent = agent::Agent::new(common.clone(), platform_instance.instance_id());
 
         let s = Arc::new(Self {
             id: platform_instance.instance_id(),
@@ -270,7 +262,6 @@ impl Instance {
             common,
             props,
             dream_lock: Arc::new(Semaphore::new(1)),
-            work_lock_budget,
             agent,
         });
 
@@ -294,7 +285,10 @@ impl Instance {
         };
 
         let mut tools: Vec<Box<dyn tooling::BotTool>> = vec![
-            Box::new(tools_def::WorkLock(Arc::clone(&self.work_lock_budget))),
+            Box::new(tools_def::WorkLock(
+                self.common.pool.clone(),
+                self.id.clone(),
+            )),
             Box::new(tools_def::SetAvatar(self.platform_instance.clone())),
             Box::new(tools_def::SetStatus(
                 self.platform_instance.clone(),
@@ -457,8 +451,6 @@ impl Instance {
         self: &Arc<Self>,
         config_snapshot: &ConfigSnapshot,
     ) -> std::result::Result<Option<u32>, RespondError> {
-        info!("Responding...");
-
         let Some(s) = Box::pin(
             self.agent
                 .respond(self.as_ref(), config_snapshot, None, false),
@@ -622,8 +614,6 @@ impl Instance {
                     error!("Failed to passively dream: {e:#?}");
                 }
             });
-        } else {
-            warn!("Somehow never got total tokens");
         }
 
         Ok(())

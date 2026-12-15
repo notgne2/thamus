@@ -57,7 +57,7 @@ fn format_name(
         && !display_name.is_empty()
         && display_name != username
     {
-        format!("@{username} (\"{display_name}\")")
+        format!("@{username}(\"{display_name}\")")
     } else {
         format!("@{username}")
     }

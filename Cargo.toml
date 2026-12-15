@@ -46,7 +46,7 @@ imagesize = "0.15"
 async-stream = "0.3.6"
 rustls = { version = "0.23.46", features = ["ring"] }
 nu-ansi-term = "0.50"
-obscura = { git = "https://github.com/h4ckf0r0day/obscura", tag = "v0.1.7" }
+obscura = { git = "https://github.com/h4ckf0r0day/obscura", tag = "v0.2.9", features = ["stealth"] }
 scraper = "0.29.0"
 backon = "1.6.0"
 zerocopy = "0.8.63"
@@ -61,6 +61,7 @@ toml = "1.2.1"
 memchr = "2.8.3"
 console-subscriber = "0.5.0"
 which = "8.0.7"
+bytecount = "0.6.9"
 
 [lints.clippy]
 all = "deny"

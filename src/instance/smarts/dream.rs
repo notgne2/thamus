@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use std::sync::atomic::AtomicU8;
-
 use anyhow::{Context as _, Result, bail, ensure};
 use async_stream::try_stream;
 use futures::Stream;
@@ -393,11 +391,7 @@ pub async fn prep_if_should_dream(
 
     trace!("Preparing dream context for measuring");
 
-    let agent = agent::Agent::new(
-        common.clone(),
-        Arc::new(AtomicU8::new(0)),
-        format!("{instance_id}_dream"),
-    );
+    let agent = agent::Agent::new(common.clone(), format!("{instance_id}_dream"));
     agent
         .erase_all_history()
         .await
@@ -588,11 +582,7 @@ pub fn run_dream(
     let initial_dream_state = DreamState::ReCompaction;
     let mut selected_dream_state = Some(initial_dream_state);
 
-    let agent = agent::Agent::new(
-        common.clone(),
-        Arc::new(AtomicU8::new(0)),
-        format!("{instance_id}_dream"),
-    );
+    let agent = agent::Agent::new(common.clone(), format!("{instance_id}_dream"));
 
     let mut dream_context = DreamContext {
         common: common.clone(),
@@ -647,11 +637,15 @@ pub fn run_dream(
                     crate::instance::agent::AgentOutput::PartialEntry {
                         usage: Some(usage), ..
                     } => {
-                        yield (
-                            current_dream_state,
-                            u16::try_from((usage.tokens_generated * 100) / def_constraints.max_gen)
-                                .unwrap_or(u16::MAX),
-                        );
+                        let pct = u16::try_from((usage.tokens_generated * 100) / def_constraints.max_gen)
+                            .unwrap_or(u16::MAX);
+
+                        if pct != 0 {
+                            yield (
+                                current_dream_state,
+                                pct,
+                            );
+                        }
                     }
                     _ => {}
                 }

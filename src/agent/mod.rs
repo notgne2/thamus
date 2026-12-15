@@ -7,7 +7,6 @@ use indoc::indoc;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 use thiserror::Error;
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tracing::{debug, error, info, instrument, trace, warn};
@@ -130,7 +129,7 @@ pub struct AgentConfig {
     pub messages: AgentMessagesConfig,
     /// Behavior of the agent
     pub behavior: AgentBehaviorConfig,
-    /// If this agent instance is considered to be a dream instance
+    /// If this agent is considered to be a dream (used for slotting)
     pub is_dream: bool,
     /// Tooling settings
     pub tooling: tooling::ToolingConfig,
@@ -185,8 +184,6 @@ pub struct Agent {
 
     common: CommonResources,
 
-    work_lock_budget: Arc<AtomicU8>,
-
     last_partial: Arc<Mutex<Option<Partial>>>,
 
     working: Arc<Semaphore>,
@@ -195,18 +192,15 @@ pub struct Agent {
 
 impl Agent {
     #[instrument(
-        name = "instance",
         level = "debug",
         skip_all,
         fields(id = %id)
     )]
-    pub fn new(common: CommonResources, work_lock_budget: Arc<AtomicU8>, id: String) -> Arc<Self> {
+    pub fn new(common: CommonResources, id: String) -> Arc<Self> {
         Arc::new(Self {
             id,
 
             common,
-
-            work_lock_budget,
 
             last_partial: Arc::new(Mutex::new(None)),
 
@@ -270,7 +264,7 @@ impl Agent {
             .context("Copying other agent's history to this agent")
     }
 
-    #[instrument(level = "info", skip_all, fields(instance_id = self.id, force = force))]
+    #[instrument(level = "info", skip_all, fields(id = self.id, force = force))]
     pub async fn respond<
         C: AgentConfigSource + AgentToolsetSource + AgentInstructionsSource + Copy,
     >(
@@ -711,27 +705,24 @@ impl Agent {
     > {
         debug!("Starting responses");
 
-        let mut first_work = true;
-
         Ok(stream! {
-            while self
-                .work_lock_budget
-                .load(std::sync::atomic::Ordering::Relaxed)
-                > 0
-                || first_work
-            {
+            let mut first_work = true;
+
+            loop {
+                let (locked, remaining) = db::cycle_and_check_work_lock(&self.common.pool, &self.id).await.context("Cycling work lock")?;
+
+                if !locked && !first_work {
+                    break;
+                }
+
                 if first_work {
                     first_work = false;
                 } else {
-                    let old = self
-                        .work_lock_budget
-                        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-
                     let sub_config = ctx.get_config().await;
 
                     let work_lock_msg =
                         messages::MessageEntry::SystemEntry(messages::SystemEntry::Misc(
-                            formatx!(&sub_config.messages.work_lock, uses_left = old - 1)
+                            formatx!(&sub_config.messages.work_lock, uses_left = remaining.map_or_else(|| "[infinite]".to_string(), |x| x.to_string()))
                                 .context("formatting work lock template")?
                         ));
 

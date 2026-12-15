@@ -70,7 +70,7 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for GenerateIma
                 },
                 "resolution": {
                     "type": "string",
-                    "description": "Image resolution (used for aspect ratio, automatically scaled)"
+                    "description": "Image resolution in WIDTHxHEIGHT (used for aspect ratio, automatically scaled)"
                 }
             },
             "required": ["prompt"]

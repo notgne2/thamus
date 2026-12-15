@@ -53,12 +53,14 @@
 
           RUST_LOG = "warn,thamus=trace";
 
-          RUSTFLAGS="--cfg tokio_unstable";
+          RUSTFLAGS = "--cfg tokio_unstable";
 
-          packages = with pkgs; [
-            nixd
-            sqlite
-          ] ++ runtimeDeps;
+          packages = with pkgs;
+            [
+              nixd
+              sqlite
+            ]
+            ++ runtimeDeps;
         };
 
         checks = {
@@ -76,6 +78,8 @@
 
             libopus
             opusfile
+
+            libclang.lib
           ];
           nativeBuildInputs = with pkgs; [
             libgcc
@@ -84,6 +88,8 @@
             cmake
 
             makeWrapper
+
+            rustPlatform.bindgenHook
           ];
 
           postInstall = ''

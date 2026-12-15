@@ -63,7 +63,7 @@ pub async fn tail_lines(
     let mut tail = Vec::new();
     file.read_to_end(&mut tail).await?;
 
-    let returned_lines = tail.iter().filter(|&&b| b == NEWLINE).count();
+    let returned_lines = bytecount::count(&tail[..], NEWLINE);
     let first_line_number = if budget_start == 0 {
         total_newlines_in_scan.saturating_sub(returned_lines) + 1
     } else {

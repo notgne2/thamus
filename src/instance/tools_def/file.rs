@@ -34,11 +34,11 @@ pub struct ReadTextFile<C: agent::AgentConfigSource + Send + Sync>(pub C);
 #[async_trait]
 impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for ReadTextFile<C> {
     fn name(&self) -> &'static str {
-        "read_file"
+        "read_text_file"
     }
 
     fn description(&self, _config_snapshot: &ConfigSnapshot, _sub_config: &AgentConfig) -> String {
-        "Reads any TEXT file from your computer. Keep character limits low when possible"
+        "Reads any TEXT file (no binary/media files) from your computer. Keep character limits low when possible"
             .to_string()
     }
 
@@ -74,7 +74,7 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for ReadTextFil
         args: serde_json::Value,
     ) -> Result<(String, Vec<PathBuf>)> {
         let args: ReadTextFileArgs =
-            serde_json::from_value(args).context("parsing read_file tool arguments")?;
+            serde_json::from_value(args).context("parsing read_text_file tool arguments")?;
 
         let head_lines = args.head_lines.unwrap_or(35).clamp(1, 100);
         let tail_lines = args.tail_lines.unwrap_or(35).clamp(1, 100);
@@ -121,7 +121,7 @@ pub struct WriteFile<C: agent::AgentConfigSource + Send + Sync>(pub C);
 #[async_trait]
 impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for WriteFile<C> {
     fn name(&self) -> &'static str {
-        "write_file"
+        "write_text_file"
     }
 
     fn description(&self, _config_snapshot: &ConfigSnapshot, _sub_config: &AgentConfig) -> String {
@@ -161,7 +161,7 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for WriteFile<C
         args: serde_json::Value,
     ) -> Result<(String, Vec<PathBuf>)> {
         let args: WriteFileArgs =
-            serde_json::from_value(args).context("parsing write_file tool arguments")?;
+            serde_json::from_value(args).context("parsing write_text_file tool arguments")?;
 
         let append = args.append.unwrap_or(false);
         let mut file_writer = safe_sandbox_file_writer(

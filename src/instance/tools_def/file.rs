@@ -1,32 +1,34 @@
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::bail;
+use anyhow::ensure;
 use async_trait::async_trait;
 use indoc::formatdoc;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use tokio::io::AsyncBufReadExt as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::LinesStream;
 
 use crate::agent;
 use crate::agent::AgentConfig;
 use crate::config::ConfigSnapshot;
-use crate::utils::TruncatedReadOutput;
 use crate::utils::sandbox::GetName as _;
 use crate::utils::sandbox::SandboxFileCreation;
 use crate::utils::sandbox::SandboxPath;
 use crate::utils::sandbox::make_attachment_from_sandbox;
 use crate::utils::sandbox::safe_sandbox_file_reader;
 use crate::utils::sandbox::safe_sandbox_file_writer;
-use crate::utils::sandbox::truncated_read;
 use crate::utils::tooling;
 
 #[derive(Deserialize)]
 pub struct ReadTextFileArgs {
     path: String,
-    head_lines: Option<usize>,
-    tail_lines: Option<usize>,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
 }
 
 pub struct ReadTextFile<C: agent::AgentConfigSource + Send + Sync>(pub C);
@@ -52,15 +54,15 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for ReadTextFil
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to file on your computer, either absolute, or relative to your home (/home)"
+                    "description": "Path to text file on your computer, either absolute, or relative to your home (/home)"
                 },
-                "head_lines": {
+                "start_line": {
                     "type": "integer",
-                    "description": "Maximum number of lines to return from the head/start of text file (default 35)"
+                    "description": "Line number to start reading from (default 1)"
                 },
-                "tail_lines": {
+                "end_line": {
                     "type": "integer",
-                    "description": "Maximum number of lines to return from the tail/end of text file (default 35)"
+                    "description": "Line number to end reading at (default: start_line + 200, max: start_line + 500)"
                 },
             },
             "required": ["path"]
@@ -76,34 +78,37 @@ impl<C: agent::AgentConfigSource + Send + Sync> tooling::BotTool for ReadTextFil
         let args: ReadTextFileArgs =
             serde_json::from_value(args).context("parsing read_text_file tool arguments")?;
 
-        let head_lines = args.head_lines.unwrap_or(35).clamp(1, 100);
-        let tail_lines = args.tail_lines.unwrap_or(35).clamp(1, 100);
+        let start_line = args.start_line.unwrap_or(1);
+        let end_line = args.end_line.unwrap_or(start_line + 200);
+
+        let amt_to_read = end_line.saturating_sub(start_line).saturating_add(1);
+
+        ensure!(
+            amt_to_read <= 500,
+            "end_line must be at most 500 higher than start_line"
+        );
 
         let path = SandboxPath::from(args.path);
 
-        let (read_output, _file_size) =
-            truncated_read(&sub_config.sandbox, head_lines, tail_lines, path).await?;
+        let file = safe_sandbox_file_reader(sub_config.sandbox.root_dir.clone(), path.clone())
+            .await
+            .context("Opening file")?;
 
-        let out = match read_output {
-            TruncatedReadOutput::Full(s, last_line_n) => {
-                formatdoc! {"
-                    [Complete contents ({lines} lines total, less than head+tail)]
-                    {s}
-                ", lines=last_line_n + 1}
-            }
-            TruncatedReadOutput::Truncated(
-                (head, head_last_line_n),
-                (tail, tail_first_line_n, tail_last_line_n),
-            ) => {
-                formatdoc! {"
-                    [File head - lines 0 to {head_last_line_n}]
-                    {head}
+        let reader = tokio::io::BufReader::new(file);
+        let lines = LinesStream::new(reader.lines())
+            .skip(start_line - 1)
+            .take(amt_to_read);
 
-                    [File tail - lines {tail_first_line_n} to {tail_last_line_n}]
-                    {tail}
-                "}
-            }
-        };
+        let read_lines: Vec<String> = lines
+            .collect::<Result<Vec<String>, _>>()
+            .await
+            .context("Reading lines")?;
+        let read_lines_str = read_lines.join("\n");
+
+        let out = formatdoc! {"
+            [Lines {start_line} to {read_lines_len}]
+            {read_lines_str}
+        ", read_lines_len = read_lines.len()};
 
         Ok((out, vec![]))
     }

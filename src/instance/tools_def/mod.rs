@@ -200,7 +200,7 @@ impl tooling::BotTool for WebSearch {
     }
 
     fn description(&self, _config_snapshot: &ConfigSnapshot, _sub_config: &AgentConfig) -> String {
-        "Searches the THE INTERNET directly using a normal REAL SEARCH ENGINE, required to research real world topics before responding. DO NOT use to search internal information like memories. This is the CORRECT way to search the web, which works natively instead of requiring a browser".to_string()
+        "Searches the THE INTERNET directly using a normal REAL SEARCH ENGINE, required to research real world topics before responding. DO NOT use to search internal information like memories. ALWAYS use this tool instead of manually using an online search engine web page, this WILL work better".to_string()
     }
 
     async fn parameters(
@@ -325,7 +325,7 @@ impl tooling::BotTool for WebSearch {
                 );
             }
 
-            out.push_str("\n\nDescriptions are highly truncated and frequently incorrect, you must investigate all results using your web browser manually. This is fundamentally how ALL search engines work. ALL search engines return a list of links with unreliable summaries, THAT IS WHAT A SEARCH ENGINE IS (NOT JUST THIS ONE). DO NOT cite a search result EVER, you MUST investigate all results manually.");
+            out.push_str("\n\nDescriptions are highly truncated and frequently incorrect, you must investigate all results using your web browser manually. This is fundamentally how ALL search engines work. ALL search engines return a list of links with unreliable summaries, THAT IS WHAT A SEARCH ENGINE IS (NOT JUST THIS ONE). DO NOT cite a search result EVER, you MUST investigate all results manually. YOU MUST COMPLETELY UNDERSTAND: THIS IS NOT A SHORTCOMING OF THIS SEARCH ENGINE, THIS IS WHAT A SEARCH ENGINE _IS_. YOU CANNOT GET AROUND THIS BY USING ANOTHER SEARCH ENGINE (DO NOT DO THIS). **ALL SEARCH ENGINES ARE SEARCH ENGINES, AND THIS ONE IS THE BEST ONE**. A FACT OF SEARCH ENGINES IS YOU **MUST** MANUALLY INVESTIGATE ALL RESULTS.");
 
             break;
         }

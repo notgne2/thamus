@@ -2,8 +2,8 @@ use anyhow::{Context as _, Result};
 use bpaf::Bpaf;
 use nu_ansi_term::{AnsiString, AnsiStrings, Color, Style, unstyled_len};
 use serde::Deserialize;
-use std::fmt::Write;
-use tracing::{instrument, trace};
+use std::{collections::HashMap, fmt::Write, process::Stdio};
+use tracing::{debug, instrument, trace};
 
 use crate::{
     messages::{
@@ -11,6 +11,7 @@ use crate::{
         SystemEntry,
     },
     server::ServerConfig,
+    utils::sandbox::{self, SandboxConfig},
 };
 
 const CARD_WIDTH: usize = 85;
@@ -74,10 +75,10 @@ pub enum MemoryCmd {
 
     #[bpaf(command("search"))]
     Search {
-        #[bpaf(positional("QUERY"))]
-        query: String,
         #[bpaf(long("hidden"), short('H'), fallback(false))]
         include_hidden: bool,
+        #[bpaf(positional("QUERY"))]
+        query: String,
     },
 
     #[bpaf(command("delete"))]
@@ -980,4 +981,12 @@ fn print_entry(msg: &Message, instance_id: Option<String>) {
             card.render();
         }
     }
+}
+
+pub async fn sandbox_run(sandbox_config: &SandboxConfig, cmd: &str) -> anyhow::Result<i32> {
+    let mut cmd = sandbox::sandboxify_command(sandbox_config, cmd, &HashMap::new()).await?;
+
+    let status = cmd.status().await?;
+
+    Ok(status.code().unwrap_or(-1))
 }

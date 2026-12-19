@@ -382,6 +382,13 @@ async fn apply_default_flake(config: &SandboxConfig) -> Result<()> {
 
 fn magic_nix_start_script(nix_bin_path_str: &str, command: &str) -> String {
     formatdoc! { r#"
+        printf '%s\n' \
+          'nameserver 1.1.1.1' \
+          'nameserver 2606:4700:4700::1111' \
+          'nameserver 1.0.0.1' \
+          'nameserver 2606:4700:4700::1001' \
+          'options edns0 trust-ad' > /etc/resolv.conf
+
         eval "$({nix_bin_path_str} --extra-experimental-features 'nix-command flakes' print-dev-env /home)"
 
         mkdir -p ~/.config/nix
@@ -423,9 +430,31 @@ pub async fn sandboxify_command(
 ) -> Result<Command> {
     apply_default_flake(config).await?;
 
-    let mut cmd = tokio::process::Command::new("bwrap");
-    cmd.arg("--unshare-pid");
-    cmd.arg("--unshare-uts");
+    let mut cmd = tokio::process::Command::new("pasta");
+
+    cmd.arg("--dns").arg("1.1.1.1");
+    cmd.arg("--dns").arg("1.0.0.1");
+    cmd.arg("--dns").arg("2606:4700:4700::1111");
+    cmd.arg("--dns").arg("2606:4700:4700::1001");
+    cmd.arg("--no-map-gw");
+    cmd.arg("--config-net");
+    cmd.arg("--foreground");
+    cmd.arg("--quiet");
+    cmd.arg("--no-splice");
+    cmd.arg("--tcp-ports").arg("none");
+    cmd.arg("--udp-ports").arg("none");
+    cmd.arg("--tcp-ns").arg("none");
+    cmd.arg("--udp-ns").arg("none");
+    cmd.arg("--no-dhcp")
+        .arg("--no-dhcpv6")
+        .arg("--no-ra")
+        .arg("--no-ndp");
+
+    cmd.arg("--");
+    cmd.arg("bwrap");
+
+    cmd.arg("--unshare-all");
+    cmd.arg("--share-net");
     cmd.arg("--die-with-parent");
     cmd.arg("--clearenv");
 
@@ -448,12 +477,6 @@ pub async fn sandboxify_command(
 
     if fs::metadata("/etc/nix").await.is_ok() {
         cmd.arg("--ro-bind").arg("/etc/nix").arg("/etc/nix");
-    }
-
-    if fs::metadata("/etc/resolv.conf").await.is_ok() {
-        cmd.arg("--ro-bind")
-            .arg("/etc/resolv.conf")
-            .arg("/etc/resolv.conf");
     }
 
     if fs::metadata("/etc/ssl/certs/ca-certificates.crt")

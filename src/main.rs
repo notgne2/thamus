@@ -3,7 +3,7 @@
 #![warn(clippy::pedantic)]
 #![warn(clippy::nursery)]
 
-use std::sync::Arc;
+use std::{process::ExitCode, sync::Arc};
 
 use tracing::error;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt as _, util::SubscriberInitExt as _};
@@ -34,17 +34,21 @@ pub(crate) struct CommonResources {
 pub(crate) const MAX_SANDBOX_READ: usize = 10 * 1024 * 1024;
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().pretty())
         // .with(console_subscriber::spawn())
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("thamus=info")))
         .init();
 
-    if let Err(err) = cli::run().await {
-        error!("{err:?}");
-        Err(err)
-    } else {
-        Ok(())
+    match cli::run().await {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(code)) => {
+            std::process::exit(code);
+        }
+        Err(err) => {
+            error!("{err:?}");
+            ExitCode::FAILURE
+        }
     }
 }

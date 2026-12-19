@@ -43,6 +43,7 @@
         runtimeDeps = with pkgs; [
           ffmpeg
           bubblewrap
+          passt
         ];
       in {
         devShell = craneLib.devShell {
